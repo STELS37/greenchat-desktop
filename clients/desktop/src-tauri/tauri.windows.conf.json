@@ -19,7 +19,7 @@
       "msi"
     ],
     "createUpdaterArtifacts": true,
-    "publisher": "ООО «Систем Лоджистикс»",
+    "publisher": "SignPath Foundation",
     "resources": {
       "resources/tdlib/": null,
       "resources/tdlib/tdjson.dll": "tdlib/tdjson.dll",

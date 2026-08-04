@@ -82,7 +82,7 @@ test("PE parser distinguishes x64, ARM64 and malformed binaries", () => {
   assert.throws(() => peMachine(broken), /no valid PE header/);
 });
 
-test("checked-in Windows release contract requires installers, TDLib, updater and both signatures", () => {
+test("checked-in Windows release contract requires installers, TDLib, updater trust and SignPath Authenticode", () => {
   const problems = sourceContracts({
     tauriBase: source("clients/desktop/src-tauri/tauri.conf.json"),
     tauriWindows: source("clients/desktop/src-tauri/tauri.windows.conf.json"),
@@ -95,11 +95,17 @@ test("checked-in Windows release contract requires installers, TDLib, updater an
   assert.equal(windows.bundle.windows.allowDowngrades, false);
   assert.equal(windows.bundle.windows.nsis.installMode, "currentUser");
   assert.equal(windows.plugins.updater.windows.installMode, "passive");
+
+  assert.equal(windows.bundle.publisher, "SignPath Foundation");
+
+  const signPath = source(".signpath/artifact-configurations/windows-release.xml");
+  assert.match(signPath, /<pe-file path="GreenChat\.exe" product-name="GreenChat">/);
+  assert.match(signPath, /<msi-file path="GreenChat-\$\{version\}-windows-x64\.msi">[\s\S]*<pe-file path="green-chat-desktop\.exe" product-name="GreenChat">/);
   assert.match(JSON.stringify(windows), new RegExp(CANONICAL_SERVER_ORIGIN.replaceAll(".", "\\.")));
 });
 
 test("contract fails closed when Windows is unsigned or ships no tdjson.dll", () => {
-  const unsignedWorkflow = "windows-x64 windows-arm64 TAURI_SIGNING_PRIVATE_KEY";
+  const unsignedWorkflow = "windows-x64 SIGNPATH_API_TOKEN";
   const noTdlib = JSON.stringify({
     bundle: { targets: ["nsis", "msi"], createUpdaterArtifacts: true, resources: {}, windows: { allowDowngrades: false, nsis: { installMode: "currentUser" } } },
     plugins: { updater: { endpoints: [`${CANONICAL_SERVER_ORIGIN}/{{target}}/{{arch}}`], windows: { installMode: "passive" } } },
@@ -112,7 +118,7 @@ test("contract fails closed when Windows is unsigned or ships no tdjson.dll", ()
     workflowSource: unsignedWorkflow,
   });
   assert.ok(problems.some((value) => value.includes("tdjson.dll")));
-  assert.ok(problems.some((value) => value.includes("Authenticode")));
+  assert.ok(problems.some((value) => value.includes("SignPath")));
 });
 
 test("Windows installed application creates a recognisable independent session and stores it natively", async () => {
@@ -178,33 +184,31 @@ test("Windows installed application creates a recognisable independent session a
   assert.ok(invocations.some((entry) => entry.command === "keyring_set" && entry.payload.value.includes("secret")));
   assert.equal(storage.values.has("gc.session"), false, "refresh token must not remain in WebView localStorage");
 });
-
-test("workflow confines unsigned builds to validation and uses exact-master latest-wins", () => {
+test("workflow confines unsigned output to validation and signs only through GitHub-hosted SignPath", () => {
   const workflow = source(".github/workflows/windows-artifacts.yml");
-  const signedSection = workflow.split("  build-signed:")[1]?.split("  assemble-signed-candidate:")[0] ?? "";
+  const signingSection = workflow.split("  signpath-release:")[1] ?? "";
   assert.match(workflow, /validate-windows:[\s\S]*--allow-unsigned/);
-  assert.doesNotMatch(signedSection, /--allow-unsigned/);
-  assert.match(workflow, /Unsigned validation installers are never uploaded or published/);
-
+  assert.match(signingSection, /signpath\/github-action-submit-signing-request@v2/);
+  assert.match(signingSection, /prepare-signpath-request\.ps1/);
+  assert.match(signingSection, /finalize-signpath-release\.ps1/);
+  assert.match(workflow, /Unsigned validation installers are built only to prove the clean source tree/);
   assert.match(workflow, /workflow_dispatch:/);
-  assert.doesNotMatch(workflow, /^\s+push:\s*$/m);
-  assert.match(workflow, /paid Actions minutes are not part of the production release path/);
+  assert.match(workflow, /^\s+push:\s*$/m);
   assert.match(workflow, /git rev-parse origin\/master/);
   assert.match(workflow, /windows-release-inputs\.mjs/);
-  assert.match(workflow, /WINDOWS_CERTIFICATE/);
-  assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY/);
+  assert.match(workflow, /SIGNPATH_API_TOKEN/);
+  assert.match(workflow, /SIGNPATH_ARTIFACT_CONFIGURATION_SLUG/);
+  assert.match(workflow, /actions\/upload-artifact@v4/);
   assert.match(workflow, /@tauri-apps\/cli@2\.11\.4/);
-  assert.doesNotMatch(workflow, /cargo install tauri-cli/);
-  assert.ok(workflow.includes("GC_VCPKG_ROOT: C:\\vcpkg"));
-  assert.doesNotMatch(workflow, /\$env:VCPKG_ROOT/);
-  assert.match(workflow, /Reject artifact superseded during build/);
+  assert.doesNotMatch(workflow, /runs-on:\s*(?:\[[^\]]*\bself-hosted\b|self-hosted\b)/i);
+  assert.doesNotMatch(workflow, /WINDOWS_CERTIFICATE/);
+  assert.doesNotMatch(workflow, /TAURI_SIGNING_PRIVATE_KEY/);
+  assert.match(workflow, /Reject signed candidate superseded during signing/);
   assert.match(workflow, /cancel-in-progress: false/);
-  assert.doesNotMatch(workflow, /clients\/third_party\/tdlib\/\*\*/);
   const factory = source("scripts/build-windows-desktop.mjs");
   assert.match(factory, /runTauri\(tauriArgs/);
   assert.match(factory, /process\.env\.GC_VCPKG_ROOT/);
   assert.match(factory, /function runNpm/);
-
   assert.match(factory, /function runTauri/);
   assert.match(factory, /runCommandScript\("tauri\.cmd"/);
   assert.match(factory, /process\.env\.SystemRoot/);

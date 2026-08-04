@@ -248,11 +248,14 @@ export function sourceContracts({ tauriBase, tauriWindows, rustSource, bridgeSou
   for (const header of ["x-gc-client", "x-device"]) {
     if (!bridgeSource.includes(header)) problems.push(`desktop bridge does not set ${header}`);
   }
-  if (!workflowSource.includes("WINDOWS_CERTIFICATE") || !workflowSource.includes("TAURI_SIGNING_PRIVATE_KEY")) {
-    problems.push("Windows workflow does not require both Authenticode and updater signing credentials");
+  if (!workflowSource.includes("signpath/github-action-submit-signing-request@v2") || !workflowSource.includes("SIGNPATH_API_TOKEN")) {
+    problems.push("Windows workflow does not submit Authenticode signing through SignPath");
   }
-  if (!workflowSource.includes("windows-x64") || !workflowSource.includes("windows-arm64")) {
-    problems.push("Windows workflow does not build x64 and ARM64 separately");
+  if (!workflowSource.includes("windows-x64")) {
+    problems.push("Windows workflow does not build the audited x64 release lane");
+  }
+  if (/runs-on\s*:\s*(?:\[[^\]]*\bself-hosted\b|self-hosted\b)/i.test(workflowSource)) {
+    problems.push("SignPath workflow must use GitHub-hosted runners only");
   }
   return problems;
 }

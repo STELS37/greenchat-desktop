@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" default-value="1.0.0-beta.6" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="GreenChat.exe" product-name="GreenChat">
+      <authenticode-sign
+        hash-algorithm="sha256"
+        description="GreenChat Desktop"
+        description-url="https://github.com/STELS37/greenchat-desktop" />
+    </pe-file>
+    <pe-file path="GreenChat-${version}-windows-x64-setup.exe" product-name="GreenChat">
+      <authenticode-sign
+        hash-algorithm="sha256"
+        description="GreenChat Desktop setup"
+        description-url="https://github.com/STELS37/greenchat-desktop" />
+    </pe-file>
+    <msi-file path="GreenChat-${version}-windows-x64.msi">
+      <pe-file path="green-chat-desktop.exe" product-name="GreenChat">
+        <authenticode-sign
+          hash-algorithm="sha256"
+          description="GreenChat Desktop"
+          description-url="https://github.com/STELS37/greenchat-desktop" />
+      </pe-file>
+      <authenticode-sign
+        hash-algorithm="sha256"
+        description="GreenChat Desktop MSI"
+        description-url="https://github.com/STELS37/greenchat-desktop" />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

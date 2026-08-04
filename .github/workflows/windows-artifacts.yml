@@ -1,30 +1,61 @@
-# Manual fallback for GreenChat Windows artifacts.
-# Automatic Windows builds run through infra/windows-builder and the direct Linux -> Windows SSH worker,
-# so GitHub-hosted runners and paid Actions minutes are not part of the production release path.
-# This workflow remains available only for an explicit future diagnostic run.
+# GreenChat Desktop public Windows build and SignPath release lane.
+# Unsigned validation installers are built only to prove the clean source tree; they are never
+# uploaded or published. Public signed artifacts can only leave the explicit SignPath mode below.
 
-# Unsigned validation installers are never uploaded or published.
 name: windows-artifacts
-run-name: Windows artifacts ${{ inputs.source_sha || github.sha }}
+run-name: Windows ${{ inputs.mode || 'validation' }} ${{ inputs.source_sha || github.sha }}
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/windows-artifacts.yml'
+      - '.signpath/**'
+      - 'clients/core/**'
+      - 'clients/ui/**'
+      - 'clients/web/**'
+      - 'clients/desktop/**'
+      - 'clients/mobile/bridge/reality_config.ts'
+      - 'clients/mobile/bridge/reality_transport.ts'
+      - 'clients/e2e/harness.ts'
+      - 'clients/third_party/tdlib/**'
+      - 'clients/package.json'
+      - 'clients/package-lock.json'
+      - 'config/client-release.json'
+      - 'scripts/**'
+  pull_request:
+    branches: [master]
   workflow_dispatch:
     inputs:
+      mode:
+        description: Build an unsigned validation candidate or submit an approved SignPath request
+        required: true
+        default: validation
+        type: choice
+        options:
+          - validation
+          - signpath
       source_sha:
-        description: Exact current master SHA to build
+        description: Exact public master SHA to build (empty means the dispatched SHA)
         required: false
         type: string
       server_origin:
-        description: HTTPS GreenChat backend origin baked into the application
+        description: HTTPS GreenChat backend origin embedded into the client
         required: true
         default: https://greenchat.globalsystem.cc
         type: string
+      publish_release:
+        description: Publish the verified signed candidate as a GitHub prerelease
+        required: true
+        default: false
+        type: boolean
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
-  group: green-chat-windows-${{ github.ref }}
+  group: greenchat-desktop-windows-${{ inputs.mode || 'validation' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -36,27 +67,30 @@ env:
 
 jobs:
   validate-windows:
-    if: github.ref == 'refs/heads/master'
+    if: github.event_name != 'workflow_dispatch' || inputs.mode == 'validation'
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
-      - name: Check out exact release source
+      - name: Check out exact public source
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
 
-      - name: Prove exact latest-master identity
+      - name: Prove source identity and public boundary
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git rev-parse HEAD).Trim() -ne $env:GC_SOURCE_SHA) { throw 'checkout SHA mismatch' }
-          git fetch --no-tags origin master
-          node scripts/windows-release-inputs.mjs --source $env:GC_SOURCE_SHA --latest (git rev-parse origin/master).Trim()
           if (git status --porcelain) { throw 'checkout is dirty before build' }
           if ($env:GC_SERVER -notmatch '^https://') { throw 'GC_SERVER must use HTTPS' }
+          node scripts/check-public-boundary.mjs
+          if ($env:GITHUB_REF -eq 'refs/heads/master') {
+            git fetch --no-tags origin master
+            node scripts/windows-release-inputs.mjs --source $env:GC_SOURCE_SHA --latest (git rev-parse origin/master).Trim()
+          }
 
-      - name: Set up Windows toolchains
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.0'
@@ -91,19 +125,22 @@ jobs:
           $ErrorActionPreference = 'Stop'
           choco install gperf php -y --no-progress
           npm.cmd install --global '@tauri-apps/cli@2.11.4'
-          foreach ($tool in @('cmake.exe','dumpbin.exe','gperf.exe','php.exe','tauri')) {
+          foreach ($tool in @('cmake.exe','dumpbin.exe','gperf.exe','php.exe','tauri.cmd')) {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is unavailable" }
           }
           if (-not (Test-Path (Join-Path $env:GC_VCPKG_ROOT 'vcpkg.exe'))) { throw 'vcpkg.exe is unavailable' }
 
-      - name: Run Windows contracts
+      - name: Run public client and Windows contracts
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          npm.cmd --prefix clients ci --ignore-scripts
+          npm.cmd --prefix clients run check
+          npm.cmd --prefix clients test
           node scripts/build-windows-desktop.mjs --self-check
           node --test scripts/build-windows-desktop.test.mjs scripts/windows-release-candidate.test.mjs scripts/windows-release-inputs.test.mjs
 
-      - name: Build, install-check and launch unsigned CI validation app
+      - name: Build and verify unsigned Windows validation candidate
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -116,62 +153,52 @@ jobs:
           if ($data.update_target) { throw 'unsigned validation lane must not produce an updater target' }
 
       - name: Reject validation superseded during build
+        if: github.ref == 'refs/heads/master'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git fetch --no-tags origin master
           node scripts/windows-release-inputs.mjs --source $env:GC_SOURCE_SHA --latest (git rev-parse origin/master).Trim()
 
-  build-signed:
-    if: github.ref == 'refs/heads/master' && vars.WINDOWS_RELEASE_ENABLED == '1'
+  signpath-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'signpath' && github.ref == 'refs/heads/master' && vars.SIGNPATH_ENABLED == '1'
     runs-on: windows-latest
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: windows-x64
-            arch: x64
-            rust_target: x86_64-pc-windows-msvc
-            msvc_arch: amd64
-          - id: windows-arm64
-            arch: arm64
-            rust_target: aarch64-pc-windows-msvc
-            msvc_arch: amd64_arm64
+    timeout-minutes: 360
+    permissions:
+      actions: read
+      contents: write
     env:
-      GC_WINDOWS_ARCH: ${{ matrix.arch }}
-      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      GC_TELEGRAM_API_ID: ${{ secrets.GC_TELEGRAM_API_ID }}
-      GC_TELEGRAM_API_HASH: ${{ secrets.GC_TELEGRAM_API_HASH }}
-
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
     steps:
-      - name: Check out exact release source
+      - name: Check out exact public release source
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
 
-      - name: Prove exact latest-master identity and signing readiness
+      - name: Prove exact current master and SignPath readiness
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git rev-parse HEAD).Trim() -ne $env:GC_SOURCE_SHA) { throw 'checkout SHA mismatch' }
           git fetch --no-tags origin master
-          node scripts/windows-release-inputs.mjs --source $env:GC_SOURCE_SHA --latest (git rev-parse origin/master).Trim()
+          if ((git rev-parse origin/master).Trim() -ne $env:GC_SOURCE_SHA) { throw 'SignPath release must use current public master' }
           if (git status --porcelain) { throw 'checkout is dirty before build' }
           if ($env:GC_SERVER -notmatch '^https://') { throw 'GC_SERVER must use HTTPS' }
           foreach ($name in @(
-            'WINDOWS_CERTIFICATE',
-            'WINDOWS_CERTIFICATE_PASSWORD',
-            'TAURI_SIGNING_PRIVATE_KEY',
-            'GC_TELEGRAM_API_ID',
-            'GC_TELEGRAM_API_HASH'
+            'SIGNPATH_API_TOKEN',
+            'SIGNPATH_ORGANIZATION_ID',
+            'SIGNPATH_PROJECT_SLUG',
+            'SIGNPATH_SIGNING_POLICY_SLUG',
+            'SIGNPATH_ARTIFACT_CONFIGURATION_SLUG'
           )) {
             if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not configured" }
           }
+          node scripts/check-public-boundary.mjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -180,27 +207,27 @@ jobs:
           cache: npm
           cache-dependency-path: clients/package-lock.json
 
-      - name: Set up Rust toolchain
+      - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: x86_64-pc-windows-msvc
 
-      - name: Export MSVC build tools
+      - name: Export x64 MSVC build tools
         uses: ilammy/msvc-dev-cmd@v1
         with:
-          arch: ${{ matrix.msvc_arch }}
+          arch: amd64
 
       - name: Cache Rust build outputs
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './clients/desktop/src-tauri -> target'
-          key: ${{ matrix.rust_target }}
+          key: windows-signpath-x86_64
 
       - name: Cache pinned TDLib native build
         uses: actions/cache@v4
         with:
           path: var/build/tdlib
-          key: tdlib-windows-${{ matrix.arch }}-${{ hashFiles('clients/third_party/tdlib/PINNED.env') }}
+          key: tdlib-windows-x64-${{ hashFiles('clients/third_party/tdlib/PINNED.env') }}
 
       - name: Install native build prerequisites
         shell: pwsh
@@ -208,80 +235,94 @@ jobs:
           $ErrorActionPreference = 'Stop'
           choco install gperf php -y --no-progress
           npm.cmd install --global '@tauri-apps/cli@2.11.4'
-          foreach ($tool in @('cmake.exe','dumpbin.exe','gperf.exe','php.exe','tauri')) {
+          foreach ($tool in @('cmake.exe','dumpbin.exe','gperf.exe','php.exe','tauri.cmd')) {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is unavailable" }
           }
-          if (-not (Test-Path (Join-Path $env:GC_VCPKG_ROOT 'vcpkg.exe'))) { throw 'vcpkg.exe is unavailable' }
 
-      - name: Build signed standalone Windows application
+      - name: Test and build exact unsigned SignPath input
         id: build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = Join-Path $env:RUNNER_TEMP "GreenChat-$($env:GC_SOURCE_SHA)-${{ matrix.arch }}"
-          node scripts/build-windows-desktop.mjs --arch '${{ matrix.arch }}' --out $out
-          $manifest = Get-ChildItem -Path $out -Recurse -Filter 'windows-*-release.json' | Select-Object -First 1
-          if (-not $manifest) { throw 'Windows release manifest was not produced' }
+          npm.cmd --prefix clients ci --ignore-scripts
+          npm.cmd --prefix clients run check
+          npm.cmd --prefix clients test
+          node scripts/build-windows-desktop.mjs --self-check
+          node --test scripts/build-windows-desktop.test.mjs scripts/windows-release-candidate.test.mjs scripts/windows-release-inputs.test.mjs
+          $out = Join-Path $env:RUNNER_TEMP "GreenChat-Windows-SignPath-input-$($env:GC_SOURCE_SHA)"
+          node scripts/build-windows-desktop.mjs --arch x64 --out $out --allow-unsigned
+          $request = Join-Path $env:RUNNER_TEMP 'greenchat-signpath-request'
+          & ./scripts/prepare-signpath-request.ps1 -BuildOutput $out -RequestDirectory $request -Architecture x64
+          $version = [string](Get-Content config/client-release.json -Raw | ConvertFrom-Json).current_version
+          "request_dir=$request" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload exact unsigned artifact to GitHub
+        id: upload-unsigned-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GreenChat-windows-x64-SignPath-input-${{ env.GC_SOURCE_SHA }}
+          path: ${{ steps.build.outputs.request_dir }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Submit manual SignPath signing request
+        id: signpath
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: ${{ runner.temp }}\greenchat-signpath-signed
+          parameters: |
+            version: ${{ toJSON(steps.build.outputs.version) }}
+
+      - name: Finalize and verify signed Windows candidate
+        id: finalize
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP "GreenChat-Windows-SignPath-$($env:GC_SOURCE_SHA)"
+          & ./scripts/finalize-signpath-release.ps1 `
+            -SignedDirectory '${{ runner.temp }}\greenchat-signpath-signed' `
+            -OutputDirectory $out `
+            -SigningRequestId '${{ steps.signpath.outputs.signing-request-id }}' `
+            -SigningRequestUrl '${{ steps.signpath.outputs.signing-request-web-url }}'
           "artifact_dir=$out" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Reject artifact superseded during build
+      - name: Reject signed candidate superseded during signing
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git fetch --no-tags origin master
-          node scripts/windows-release-inputs.mjs --source $env:GC_SOURCE_SHA --latest (git rev-parse origin/master).Trim()
+          if ((git rev-parse origin/master).Trim() -ne $env:GC_SOURCE_SHA) { throw 'signed candidate was superseded while awaiting approval' }
 
-      - name: Upload verified signed Windows lane
+      - name: Upload verified signed candidate
         uses: actions/upload-artifact@v4
         with:
-          name: GreenChat-${{ matrix.id }}-${{ env.GC_SOURCE_SHA }}
-          path: ${{ steps.build.outputs.artifact_dir }}
+          name: GreenChat-windows-x64-SignPath-${{ env.GC_SOURCE_SHA }}
+          path: ${{ steps.finalize.outputs.artifact_dir }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
           compression-level: 0
 
-  assemble-signed-candidate:
-    if: github.ref == 'refs/heads/master' && vars.WINDOWS_RELEASE_ENABLED == '1'
-    needs: build-signed
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out exact release source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          fetch-depth: 0
-
-      - name: Download both signed architectures
-        uses: actions/download-artifact@v4
-        with:
-          pattern: GreenChat-windows-*-${{ env.GC_SOURCE_SHA }}
-          path: ${{ runner.temp }}/windows-lanes
-          merge-multiple: true
-
-      - name: Assemble immutable Windows release candidate
-        id: assemble
-        shell: bash
+      - name: Publish verified signed prerelease
+        if: inputs.publish_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/GreenChat-Windows-candidate-$GC_SOURCE_SHA"
-          node scripts/windows-release-candidate.mjs --from "$RUNNER_TEMP/windows-lanes" --out "$out"
-          test -s "$out/windows-release-candidate.json"
-          test "$(node -e 'const c=require(process.argv[1]);process.stdout.write(c.source_sha)' "$out/windows-release-candidate.json")" = "$GC_SOURCE_SHA"
-          echo "artifact_dir=$out" >> "$GITHUB_OUTPUT"
-
-      - name: Reject candidate superseded during assembly
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin master
-          node scripts/windows-release-inputs.mjs --source "$GC_SOURCE_SHA" --latest "$(git rev-parse origin/master)"
-
-      - name: Upload universal Windows release candidate
-        uses: actions/upload-artifact@v4
-        with:
-          name: GreenChat-windows-release-candidate-${{ env.GC_SOURCE_SHA }}
-          path: ${{ steps.assemble.outputs.artifact_dir }}
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
+          $ErrorActionPreference = 'Stop'
+          $tag = "v${{ steps.build.outputs.version }}-signpath"
+          gh release create $tag `
+            --target $env:GC_SOURCE_SHA `
+            --title "GreenChat Desktop ${{ steps.build.outputs.version }} (SignPath)" `
+            --notes "Public Windows x64 prerelease signed by SignPath Foundation. MSI is the recommended installer because its GreenChat.exe payload is deep-signed." `
+            --prerelease `
+            "${{ steps.finalize.outputs.artifact_dir }}\*"

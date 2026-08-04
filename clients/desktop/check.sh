@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# T-411: desktop shell gate — type/borrow check plus deep-link routing tests.
-#
-# Cargo.lock follows current Tauri 2 dependencies and therefore requires the rustup stable toolchain.
-# Falling back to a distribution cargo is unsafe: the command exists, starts normally, and only later
-# fails on crate MSRV, which made the release gate look flaky instead of misconfigured.
+# Public GreenChat Desktop gate: compile the Tauri shell and run native routing/session tests.
+# Windows packaging and SignPath workflow contracts are verified by scripts/build-windows-desktop.*.
+# Cargo.lock follows current Tauri 2 dependencies and therefore requires rustup stable.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +23,8 @@ echo "desktop: cargo check ($("$RUSTUP" run stable rustc --version))"
 "$RUSTUP" run stable cargo check --quiet
 echo "desktop: cargo test (deep-link routing)"
 "$RUSTUP" run stable cargo test --quiet
-echo "desktop: Linux packaging and native-session contracts"
-node "$ROOT/scripts/build-linux-desktop.mjs" --self-check
-node --test "$ROOT/scripts/build-linux-desktop.test.mjs"
+echo "desktop: public Windows release contracts"
+node "$ROOT/scripts/build-windows-desktop.mjs" --self-check
+node --test "$ROOT/scripts/build-windows-desktop.test.mjs" "$ROOT/scripts/windows-release-candidate.test.mjs" "$ROOT/scripts/windows-release-inputs.test.mjs"
+
 echo "DESKTOP-CHECK: OK"

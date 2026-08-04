@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: greenchat-desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-source:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: npm
+          cache-dependency-path: clients/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm --prefix clients ci --ignore-scripts
+
+      - name: Enforce public-source and secret boundary
+        run: node scripts/check-public-boundary.mjs
+
+      - name: Typecheck and test Windows client source
+        run: |
+          npm --prefix clients run check
+          npm --prefix clients test
+          node --test scripts/build-windows-desktop.test.mjs scripts/windows-release-candidate.test.mjs scripts/windows-release-inputs.test.mjs
+
+      - name: Build isolated web payload
+        env:
+          GC_WEB_OUT_DIR: ${{ runner.temp }}/greenchat-desktop-web
+          GC_UPDATE_MANIFEST_OUT: ${{ runner.temp }}/greenchat-desktop-update-manifest.json
+        run: npm --prefix clients run build:web
+
+      - name: Validate code-signing configuration syntax
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import xml.etree.ElementTree as ET
+          path = pathlib.Path('.signpath/artifact-configurations/windows-release.xml')
+          root = ET.parse(path).getroot()
+          assert root.tag == '{http://signpath.io/artifact-configuration/v1}artifact-configuration'
+          print('SIGNPATH-XML: OK')
+          PY
+          grep -Fq 'Free code signing provided by SignPath.io, certificate by SignPath Foundation.' CODE_SIGNING_POLICY.md
+
+      - name: Reject generated tracked changes
+        run: git diff --exit-code
