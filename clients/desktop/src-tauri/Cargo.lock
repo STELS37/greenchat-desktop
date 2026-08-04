@@ -1528,7 +1528,7 @@ name = "green-chat-desktop"
 version = "1.0.0-beta.6"
 dependencies = [
  "base64 0.22.1",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "keyring",
  "libloading 0.8.9",
  "mac-usernotifications",

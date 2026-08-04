@@ -45,7 +45,7 @@ url = "2"
 # statically linking a platform-specific binary into the shared Rust source tree.
 libloading = "0.8"
 # Process-local capability leases for connector vault ownership.
-getrandom = "0.2"
+getrandom = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Real UNUserNotificationCenter authorization state. Tauri's desktop permission facade always returns
