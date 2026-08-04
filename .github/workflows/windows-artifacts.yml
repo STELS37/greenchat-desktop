@@ -72,7 +72,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - name: Check out exact public source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
@@ -91,7 +91,7 @@ jobs:
           }
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22.22.0'
           cache: npm
@@ -114,7 +114,7 @@ jobs:
           key: windows-validation-x86_64
 
       - name: Cache pinned TDLib native build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: var/build/tdlib
           key: tdlib-windows-x64-${{ hashFiles('clients/third_party/tdlib/PINNED.env') }}
@@ -175,7 +175,7 @@ jobs:
       SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
     steps:
       - name: Check out exact public release source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
@@ -201,7 +201,7 @@ jobs:
           node scripts/check-public-boundary.mjs
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22.22.0'
           cache: npm
@@ -224,7 +224,7 @@ jobs:
           key: windows-signpath-x86_64
 
       - name: Cache pinned TDLib native build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: var/build/tdlib
           key: tdlib-windows-x64-${{ hashFiles('clients/third_party/tdlib/PINNED.env') }}
@@ -259,7 +259,7 @@ jobs:
 
       - name: Upload exact unsigned artifact to GitHub
         id: upload-unsigned-artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GreenChat-windows-x64-SignPath-input-${{ env.GC_SOURCE_SHA }}
           path: ${{ steps.build.outputs.request_dir }}
@@ -304,7 +304,7 @@ jobs:
           if ((git rev-parse origin/master).Trim() -ne $env:GC_SOURCE_SHA) { throw 'signed candidate was superseded while awaiting approval' }
 
       - name: Upload verified signed candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GreenChat-windows-x64-SignPath-${{ env.GC_SOURCE_SHA }}
           path: ${{ steps.finalize.outputs.artifact_dir }}
