@@ -259,7 +259,7 @@ jobs:
 
       - name: Upload exact unsigned artifact to GitHub
         id: upload-unsigned-artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GreenChat-windows-x64-SignPath-input-${{ env.GC_SOURCE_SHA }}
           path: ${{ steps.build.outputs.request_dir }}
@@ -304,7 +304,7 @@ jobs:
           if ((git rev-parse origin/master).Trim() -ne $env:GC_SOURCE_SHA) { throw 'signed candidate was superseded while awaiting approval' }
 
       - name: Upload verified signed candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GreenChat-windows-x64-SignPath-${{ env.GC_SOURCE_SHA }}
           path: ${{ steps.finalize.outputs.artifact_dir }}
